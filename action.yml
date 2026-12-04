@@ -9,7 +9,7 @@ inputs:
     description: 'Notehub Project UID'
     required: true
   firmware_file:
-    description: 'Path to firmware file (relative to repo root)'
+    description: 'Firmware file path, relative to the firmware/ directory in the workspace'
     required: true
   client_id:
     description: 'Notehub OAuth2 Client ID'

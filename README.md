@@ -66,19 +66,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build firmware
         run: |
-          # Your firmware build steps here
-          mkdir -p build
-          echo "Mock firmware binary" > build/firmware.bin
+          # Your firmware build steps here, writing build/firmware.bin
+          mkdir -p firmware
+          cp build/firmware.bin firmware/firmware.bin
 
       - name: Deploy to Notehub
-        uses: docker://Bucknalla/notehub-dfu-github:latest
+        uses: blues/notehub-odfu-action@v0.0.2
         with:
           project_uid: 'app:12345678-1234-1234-1234-123456789abc'
-          firmware_file: 'build/firmware.bin'
+          firmware_file: 'firmware.bin'
           device_uid: ${{ inputs.device_uid }}
           client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
           client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
@@ -91,26 +91,26 @@ name: Deploy Release to Production Fleet
 
 on:
   release:
-    types: [published]
+    types: [released]
 
 jobs:
   deploy-to-production:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Download firmware artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: firmware-build
-          path: ./firmware
+      - name: Download firmware attached to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "app-$TAG.bin" --dir firmware
 
       - name: Deploy to production devices
-        uses: docker://Bucknalla/notehub-dfu-github:latest
+        uses: blues/notehub-odfu-action@v0.0.2
         with:
           # Required parameters
           project_uid: ${{ vars.NOTEHUB_PROJECT_UID }}
-          firmware_file: 'firmware/app-v1.2.3.bin'
+          firmware_file: app-${{ github.event.release.tag_name }}.bin
           client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
           client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
 
@@ -122,31 +122,19 @@ jobs:
           notecard_firmware: '8.1.4'
           location: 'London'
           sku: 'NOTE-WBNAW'
-
-  deploy-to-specific-device:
-    runs-on: ubuntu-latest
-    if: github.event.inputs.device_uid != ''
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Deploy to specific devices
-        uses: docker://Bucknalla/notehub-dfu-github:latest
-        with:
-          project_uid: ${{ vars.NOTEHUB_PROJECT_UID }}
-          firmware_file: 'build/firmware.bin'
-          client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
-          client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
-          device_uid: dev:12345678,dev:12345679,dev:12345680
 ```
 
 ## Action Inputs
+
+> [!IMPORTANT]
+> The action reads firmware from the `firmware/` directory of the workspace, so `firmware_file: 'app.bin'` uploads `firmware/app.bin`. Build or download your binary into `firmware/` first.
 
 ### Required Inputs
 
 | Input           | Description                                   | Example                                    |
 | --------------- | --------------------------------------------- | ------------------------------------------ |
 | `project_uid`   | Notehub Project UID                           | `app:12345678-1234-1234-1234-123456789abc` |
-| `firmware_file` | Path to firmware file (relative to repo root) | `build/firmware.bin`                       |
+| `firmware_file` | Firmware file path, relative to `firmware/`   | `firmware.bin`                             |
 | `client_id`     | Notehub OAuth2 Client ID                      | `${{ secrets.NOTEHUB_CLIENT_ID }}`         |
 | `client_secret` | Notehub OAuth2 Client Secret                  | `${{ secrets.NOTEHUB_CLIENT_SECRET }}`     |
 
