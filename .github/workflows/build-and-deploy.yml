@@ -4,10 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       target_device:
-        description: 'Target device type (swan or cygnet)'
+        description: 'Target device type'
         required: true
         default: 'swan'
-        type: string
+        type: choice
+        options:
+          - swan
+          - cygnet
       device_uid:
         description: 'Target Device UID (optional - leave empty for staging)'
         required: false
@@ -22,6 +25,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   build-firmware:
     uses: ./.github/workflows/arduino-build.yml
@@ -31,12 +37,13 @@ jobs:
   deploy-firmware:
     needs: build-firmware
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download firmware artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build-firmware.outputs.firmware_name }}
           path: ./firmware
