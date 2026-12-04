@@ -2,414 +2,482 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestNewNotehubClient(t *testing.T) {
-	client := NewNotehubClient()
+const testProject = "app:12345678-1234-1234-1234-123456789012"
 
-	if client == nil {
-		t.Fatal("NewNotehubClient returned nil")
-	}
+func inputs(values map[string]string) func(string) string {
+	return func(name string) string { return values[name] }
+}
 
-	if client.baseURL != "https://api.notefile.net/v1" {
-		t.Errorf("Expected baseURL to be 'https://api.notefile.net/v1', got '%s'", client.baseURL)
-	}
-
-	if client.httpClient == nil {
-		t.Fatal("httpClient should not be nil")
-	}
-
-	if client.httpClient.Timeout != 30*time.Second {
-		t.Errorf("Expected timeout to be 30s, got %v", client.httpClient.Timeout)
+func baseInputs() map[string]string {
+	return map[string]string{
+		"project_uid":   testProject,
+		"firmware_file": "app.bin",
+		"token":         "pat",
+		"device_uid":    "dev:1",
 	}
 }
 
-func TestAuthenticate_InvalidCredentials(t *testing.T) {
-	client := NewNotehubClient()
-	ctx := context.Background()
+func TestConfigFromInputs(t *testing.T) {
+	tests := []struct {
+		name    string
+		change  map[string]string
+		wantErr string
+	}{
+		{name: "token and device", change: nil},
+		{name: "missing project", change: map[string]string{"project_uid": ""}, wantErr: "project_uid is required"},
+		{name: "missing firmware", change: map[string]string{"firmware_file": ""}, wantErr: "firmware_file is required"},
+		{name: "no credentials", change: map[string]string{"token": ""}, wantErr: "token is required"},
+		{name: "client id without secret", change: map[string]string{"token": "", "client_id": "id"}, wantErr: "token is required"},
+		{name: "deprecated client credentials", change: map[string]string{"token": "", "client_id": "id", "client_secret": "secret"}},
+		{name: "several fleets", change: map[string]string{"fleet_uid": "fleet:a,fleet:b"}, wantErr: "single fleet"},
+		{name: "no filters", change: map[string]string{"device_uid": ""}, wantErr: "no device filters set"},
+		{name: "blank filter", change: map[string]string{"device_uid": " , "}, wantErr: "no device filters set"},
+		{name: "no filters with all_devices", change: map[string]string{"device_uid": "", "all_devices": "true"}},
+		{name: "all_devices false", change: map[string]string{"device_uid": "", "all_devices": "false"}, wantErr: "no device filters set"},
+		{name: "invalid all_devices", change: map[string]string{"all_devices": "yes please"}, wantErr: "all_devices must be true or false"},
+		{name: "tag only", change: map[string]string{"device_uid": "", "tag": "production"}},
+	}
 
-	// Test with empty credentials - should fail
-	err := client.Authenticate(ctx, "", "")
-	if err == nil {
-		t.Error("Expected authentication to fail with empty credentials")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := baseInputs()
+			for k, v := range tt.change {
+				values[k] = v
+			}
+
+			config, err := configFromInputs(inputs(values))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if config.ProjectUID != testProject {
+					t.Errorf("ProjectUID = %q", config.ProjectUID)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 
-func TestDeploymentConfig_Validation(t *testing.T) {
-	config := &DeploymentConfig{
-		ProjectUID:   "test-project",
-		FirmwareFile: "test.bin",
-		ClientID:     "test-client",
-		ClientSecret: "test-secret",
+func TestDFUQuery(t *testing.T) {
+	tests := []struct {
+		name   string
+		config DeploymentConfig
+		want   string
+	}{
+		{
+			name:   "single tag uses the tag parameter",
+			config: DeploymentConfig{Tag: "production"},
+			want:   "tag=production",
+		},
+		{
+			name:   "comma-separated values become repeated parameters",
+			config: DeploymentConfig{DeviceUID: "dev:1, dev:2", Tag: "a,,b,"},
+			want:   "deviceUID=dev%3A1&deviceUID=dev%3A2&tag=a&tag=b",
+		},
+		{
+			name: "every filter",
+			config: DeploymentConfig{
+				DeviceUID:        "dev:1",
+				Tag:              "t",
+				SerialNumber:     "SN1",
+				FleetUID:         "fleet:1",
+				ProductUID:       "com.acme:p",
+				NotecardFirmware: "8.1",
+				Location:         "London",
+				SKU:              "NOTE-WBNAW",
+			},
+			want: "deviceUID=dev%3A1&fleetUID=fleet%3A1&location=London&notecardFirmware=8.1&productUID=com.acme%3Ap&serialNumber=SN1&sku=NOTE-WBNAW&tag=t",
+		},
+		{
+			name:   "no filters",
+			config: DeploymentConfig{},
+			want:   "",
+		},
 	}
 
-	if config.ProjectUID == "" {
-		t.Error("ProjectUID should not be empty")
-	}
-
-	if config.FirmwareFile == "" {
-		t.Error("FirmwareFile should not be empty")
-	}
-}
-
-func TestUploadFirmware_MissingFile(t *testing.T) {
-	client := NewNotehubClient()
-	ctx := context.Background()
-
-	// Test with non-existent file - should fail
-	_, err := client.UploadFirmware(ctx, "test-project", "nonexistent-file.bin")
-	if err == nil {
-		t.Error("Expected upload to fail with non-existent file")
-	}
-
-	if !strings.Contains(err.Error(), "failed to read firmware file") {
-		t.Errorf("Expected error about reading file, got: %v", err)
-	}
-}
-
-func TestUploadFirmware_NoToken(t *testing.T) {
-	client := NewNotehubClient()
-	// Don't set access token
-	ctx := context.Background()
-
-	// Create a temporary test file
-	testFile := "test-firmware.bin"
-	testData := []byte("test firmware data")
-	err := os.WriteFile(testFile, testData, 0644)
-	if err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-	defer os.Remove(testFile)
-
-	// Test upload without authentication - should eventually fail at HTTP level
-	_, err = client.UploadFirmware(ctx, "test-project", testFile)
-	if err == nil {
-		t.Error("Expected upload to fail without access token")
-	}
-}
-
-func TestTriggerDFU_NoToken(t *testing.T) {
-	client := NewNotehubClient()
-	// Don't set access token
-	ctx := context.Background()
-
-	config := &DeploymentConfig{
-		ProjectUID: "test-project",
-		DeviceUID:  "test-device",
-	}
-
-	// Test DFU trigger without authentication - should eventually fail at HTTP level
-	err := client.TriggerDFU(ctx, config, "test-firmware.bin")
-	if err == nil {
-		t.Error("Expected DFU trigger to fail without access token")
-	}
-}
-
-func TestTriggerDFU_QueryParams(t *testing.T) {
-	// Test query parameter building (without making HTTP calls)
-	config := &DeploymentConfig{
-		ProjectUID:       "test-project",
-		DeviceUID:        "device-123",
-		Tag:              "production",
-		SerialNumber:     "SN123",
-		FleetUID:         "fleet-456",
-		ProductUID:       "product-789",
-		NotecardFirmware: "v1.0.0",
-		Location:         "factory",
-		SKU:              "SKU-ABC",
-	}
-
-	// Verify all fields are set
-	if config.DeviceUID == "" {
-		t.Error("DeviceUID should not be empty")
-	}
-	if config.Tag == "" {
-		t.Error("Tag should not be empty")
-	}
-	if config.SerialNumber == "" {
-		t.Error("SerialNumber should not be empty")
-	}
-	if config.FleetUID == "" {
-		t.Error("FleetUID should not be empty")
-	}
-	if config.ProductUID == "" {
-		t.Error("ProductUID should not be empty")
-	}
-	if config.NotecardFirmware == "" {
-		t.Error("NotecardFirmware should not be empty")
-	}
-	if config.Location == "" {
-		t.Error("Location should not be empty")
-	}
-	if config.SKU == "" {
-		t.Error("SKU should not be empty")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.config.DFUQuery().Encode(); got != tt.want {
+				t.Errorf("DFUQuery() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
 func TestAddCommaSeparatedParams(t *testing.T) {
 	tests := []struct {
-		name           string
-		paramName      string
-		value          string
-		expectedParams map[string][]string
+		value string
+		want  []string
 	}{
-		{
-			name:      "single value",
-			paramName: "deviceUID",
-			value:     "device-123",
-			expectedParams: map[string][]string{
-				"deviceUID": {"device-123"},
-			},
-		},
-		{
-			name:      "multiple values",
-			paramName: "tags",
-			value:     "production,sensor,outdoor",
-			expectedParams: map[string][]string{
-				"tags": {"production", "sensor", "outdoor"},
-			},
-		},
-		{
-			name:      "values with spaces",
-			paramName: "location",
-			value:     "warehouse, factory , office",
-			expectedParams: map[string][]string{
-				"location": {"warehouse", "factory", "office"},
-			},
-		},
-		{
-			name:           "empty value",
-			paramName:      "sku",
-			value:          "",
-			expectedParams: map[string][]string{},
-		},
-		{
-			name:      "values with empty segments",
-			paramName: "serialNumber",
-			value:     "SN001,,SN003,",
-			expectedParams: map[string][]string{
-				"serialNumber": {"SN001", "SN003"},
-			},
-		},
+		{"one", []string{"one"}},
+		{"a,b,c", []string{"a", "b", "c"}},
+		{" a , b ", []string{"a", "b"}},
+		{"a,,b,", []string{"a", "b"}},
+		{"", nil},
+		{" , ", nil},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			queryParams := url.Values{}
-			addCommaSeparatedParams(queryParams, tt.paramName, tt.value)
-
-			// Check if we got the expected parameters
-			for expectedParam, expectedValues := range tt.expectedParams {
-				actualValues := queryParams[expectedParam]
-				if len(actualValues) != len(expectedValues) {
-					t.Errorf("Expected %d values for %s, got %d", len(expectedValues), expectedParam, len(actualValues))
-					continue
-				}
-				for i, expectedValue := range expectedValues {
-					if actualValues[i] != expectedValue {
-						t.Errorf("Expected value %s at index %d, got %s", expectedValue, i, actualValues[i])
-					}
-				}
-			}
-
-			// Check that we don't have unexpected parameters
-			for actualParam := range queryParams {
-				if _, expected := tt.expectedParams[actualParam]; !expected {
-					t.Errorf("Unexpected parameter %s found", actualParam)
-				}
-			}
-		})
+		query := url.Values{}
+		addCommaSeparatedParams(query, "p", tt.value)
+		if got := query["p"]; !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("addCommaSeparatedParams(%q) = %v, want %v", tt.value, got, tt.want)
+		}
 	}
 }
 
-func TestTriggerDFU_CommaSeparatedQueryParams(t *testing.T) {
-	tests := []struct {
-		name           string
-		config         *DeploymentConfig
-		expectedParams map[string][]string
-	}{
-		{
-			name: "single values",
-			config: &DeploymentConfig{
-				ProjectUID:   "test-project",
-				DeviceUID:    "device-123",
-				Tag:          "production",
-				SerialNumber: "SN123",
-			},
-			expectedParams: map[string][]string{
-				"deviceUID":    {"device-123"},
-				"tags":         {"production"},
-				"serialNumber": {"SN123"},
-			},
-		},
-		{
-			name: "multiple comma-separated values",
-			config: &DeploymentConfig{
-				ProjectUID:   "test-project",
-				DeviceUID:    "device-123,device-456,device-789",
-				Tag:          "production,sensor,outdoor",
-				SerialNumber: "SN001,SN002,SN003",
-				FleetUID:     "fleet-1,fleet-2",
-				ProductUID:   "product-A,product-B",
-			},
-			expectedParams: map[string][]string{
-				"deviceUID":    {"device-123", "device-456", "device-789"},
-				"tags":         {"production", "sensor", "outdoor"},
-				"serialNumber": {"SN001", "SN002", "SN003"},
-				"fleetUID":     {"fleet-1", "fleet-2"},
-				"productUID":   {"product-A", "product-B"},
-			},
-		},
-		{
-			name: "values with spaces and empty segments",
-			config: &DeploymentConfig{
-				ProjectUID:       "test-project",
-				Tag:              "production, sensor , outdoor",
-				NotecardFirmware: "v1.0.0,,v1.0.2,",
-				Location:         "warehouse, factory",
-				SKU:              "SKU-A,, SKU-C",
-			},
-			expectedParams: map[string][]string{
-				"tags":             {"production", "sensor", "outdoor"},
-				"notecardFirmware": {"v1.0.0", "v1.0.2"},
-				"location":         {"warehouse", "factory"},
-				"sku":              {"SKU-A", "SKU-C"},
-			},
-		},
+type recordedRequest struct {
+	Method string
+	Path   string
+	Query  url.Values
+	Auth   string
+	Body   string
+}
+
+type fakeNotehub struct {
+	server   *httptest.Server
+	requests []recordedRequest
+	devices  []string
+	failDFU  bool
+	// rateLimited makes this many requests fail with 429 before any succeed
+	rateLimited int
+}
+
+func newFakeNotehub(t *testing.T, devices ...string) *fakeNotehub {
+	t.Helper()
+	f := &fakeNotehub{devices: devices}
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		f.requests = append(f.requests, recordedRequest{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Query:  r.URL.Query(),
+			Auth:   r.Header.Get("Authorization"),
+			Body:   string(body),
+		})
+
+		if f.rateLimited > 0 {
+			f.rateLimited--
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, `{"err":"rate limit exceeded"}`, http.StatusTooManyRequests)
+			return
+		}
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth2/token":
+			form, _ := url.ParseQuery(string(body))
+			if form.Get("grant_type") != "client_credentials" || form.Get("client_id") != "id" || form.Get("client_secret") != "secret" {
+				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "exchanged", "expires_in": 1800})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects/"+testProject+"/devices":
+			list := []map[string]string{}
+			for _, d := range f.devices {
+				list = append(list, map[string]string{"uid": d})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"devices": list, "has_more": false})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/projects/"+testProject+"/firmware/host/"):
+			name := strings.TrimSuffix(filepath.Base(r.URL.Path), ".bin")
+			json.NewEncoder(w).Encode(map[string]any{"filename": name + "$20261204120000.bin"})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/projects/"+testProject+"/dfu/host/update":
+			if f.failDFU {
+				http.Error(w, `{"err":"update already in progress"}`, http.StatusBadRequest)
+				return
+			}
+			w.Write([]byte("null"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeNotehub) client() *NotehubClient {
+	c := NewNotehubClient()
+	c.baseURL = f.server.URL + "/v1"
+	c.tokenURL = f.server.URL + "/oauth2/token"
+	return c
+}
+
+func (f *fakeNotehub) calls() []string {
+	var calls []string
+	for _, r := range f.requests {
+		calls = append(calls, r.Method+" "+r.Path)
+	}
+	return calls
+}
+
+// inFirmwareWorkspace runs the test from a temporary directory holding firmware/app.bin
+func inFirmwareWorkspace(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "firmware"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "firmware", "app.bin"), []byte("firmware bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(wd) })
+}
+
+func mustConfig(t *testing.T, change map[string]string) *DeploymentConfig {
+	t.Helper()
+	values := baseInputs()
+	for k, v := range change {
+		values[k] = v
+	}
+	config, err := configFromInputs(inputs(values))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+func TestDeployFirmware_Token(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t, "dev:1")
+	config := mustConfig(t, map[string]string{"device_uid": "", "tag": "production,beta"})
+
+	filename, err := deployFirmware(context.Background(), fake.client(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filename != "app$20261204120000.bin" {
+		t.Errorf("filename = %q", filename)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// We'll test the query parameter building logic by examining what gets built
-			// without actually making HTTP calls
-			queryParams := url.Values{}
+	wantCalls := []string{
+		"GET /v1/projects/" + testProject + "/devices",
+		"PUT /v1/projects/" + testProject + "/firmware/host/app.bin",
+		"POST /v1/projects/" + testProject + "/dfu/host/update",
+	}
+	if got := fake.calls(); !reflect.DeepEqual(got, wantCalls) {
+		t.Fatalf("calls = %v, want %v", got, wantCalls)
+	}
+	for _, r := range fake.requests {
+		if r.Auth != "Bearer pat" {
+			t.Errorf("%s %s Authorization = %q, want the personal access token", r.Method, r.Path, r.Auth)
+		}
+	}
 
-			// Apply the same logic as TriggerDFU
-			addCommaSeparatedParams(queryParams, "deviceUID", tt.config.DeviceUID)
-			addCommaSeparatedParams(queryParams, "tags", tt.config.Tag)
-			addCommaSeparatedParams(queryParams, "serialNumber", tt.config.SerialNumber)
-			addCommaSeparatedParams(queryParams, "fleetUID", tt.config.FleetUID)
-			addCommaSeparatedParams(queryParams, "productUID", tt.config.ProductUID)
-			addCommaSeparatedParams(queryParams, "notecardFirmware", tt.config.NotecardFirmware)
-			addCommaSeparatedParams(queryParams, "location", tt.config.Location)
-			addCommaSeparatedParams(queryParams, "sku", tt.config.SKU)
-
-			// Verify expected parameters
-			for expectedParam, expectedValues := range tt.expectedParams {
-				actualValues := queryParams[expectedParam]
-				if len(actualValues) != len(expectedValues) {
-					t.Errorf("Expected %d values for %s, got %d", len(expectedValues), expectedParam, len(actualValues))
-					continue
-				}
-				for i, expectedValue := range expectedValues {
-					if actualValues[i] != expectedValue {
-						t.Errorf("Expected value %s at index %d for %s, got %s", expectedValue, i, expectedParam, actualValues[i])
-					}
-				}
-			}
-
-			// Verify we don't have unexpected parameters
-			for actualParam := range queryParams {
-				if _, expected := tt.expectedParams[actualParam]; !expected {
-					t.Errorf("Unexpected parameter %s found with values %v", actualParam, queryParams[actualParam])
-				}
-			}
-		})
+	preview, upload, dfu := fake.requests[0], fake.requests[1], fake.requests[2]
+	if got := preview.Query["tag"]; !reflect.DeepEqual(got, []string{"production", "beta"}) {
+		t.Errorf("device list tag = %v", got)
+	}
+	if upload.Body != "firmware bytes" {
+		t.Errorf("upload body = %q", upload.Body)
+	}
+	if got := dfu.Query["tag"]; !reflect.DeepEqual(got, []string{"production", "beta"}) {
+		t.Errorf("DFU tag = %v", got)
+	}
+	if _, ok := dfu.Query["tags"]; ok {
+		t.Error("DFU request sent the tags parameter, which Notehub ignores")
+	}
+	if dfu.Body != `{"filename":"app$20261204120000.bin"}` {
+		t.Errorf("DFU body = %s", dfu.Body)
 	}
 }
 
-func TestTriggerDFU_CompleteURLGeneration(t *testing.T) {
-	tests := []struct {
-		name        string
-		config      *DeploymentConfig
-		expectedURL string
-	}{
-		{
-			name: "single tag",
-			config: &DeploymentConfig{
-				ProjectUID: "app:12345678-1234-1234-1234-123456789012",
-				Tag:        "production",
-			},
-			expectedURL: "https://api.notefile.net/v1/projects/app:12345678-1234-1234-1234-123456789012/dfu/host/update?tags=production",
-		},
-		{
-			name: "multiple tags",
-			config: &DeploymentConfig{
-				ProjectUID: "app:12345678-1234-1234-1234-123456789012",
-				Tag:        "production,sensor,outdoor",
-			},
-			expectedURL: "https://api.notefile.net/v1/projects/app:12345678-1234-1234-1234-123456789012/dfu/host/update?tags=production&tags=sensor&tags=outdoor",
-		},
-		{
-			name: "multiple device UIDs",
-			config: &DeploymentConfig{
-				ProjectUID: "app:12345678-1234-1234-1234-123456789012",
-				DeviceUID:  "device-123,device-456,device-789",
-			},
-			expectedURL: "https://api.notefile.net/v1/projects/app:12345678-1234-1234-1234-123456789012/dfu/host/update?deviceUID=device-123&deviceUID=device-456&deviceUID=device-789",
-		},
-		{
-			name: "mixed parameters with comma-separated values",
-			config: &DeploymentConfig{
-				ProjectUID:   "app:12345678-1234-1234-1234-123456789012",
-				DeviceUID:    "device-123,device-456",
-				Tag:          "production,sensor",
-				SerialNumber: "SN001",
-				FleetUID:     "fleet-A,fleet-B",
-			},
-			expectedURL: "https://api.notefile.net/v1/projects/app:12345678-1234-1234-1234-123456789012/dfu/host/update?deviceUID=device-123&deviceUID=device-456&fleetUID=fleet-A&fleetUID=fleet-B&serialNumber=SN001&tags=production&tags=sensor",
-		},
-		{
-			name: "all parameters with multiple values",
-			config: &DeploymentConfig{
-				ProjectUID:       "app:12345678-1234-1234-1234-123456789012",
-				DeviceUID:        "dev1,dev2",
-				Tag:              "tag1,tag2",
-				SerialNumber:     "SN1,SN2",
-				FleetUID:         "fleet1,fleet2",
-				ProductUID:       "prod1,prod2",
-				NotecardFirmware: "fw1,fw2",
-				Location:         "loc1,loc2",
-				SKU:              "sku1,sku2",
-			},
-			expectedURL: "https://api.notefile.net/v1/projects/app:12345678-1234-1234-1234-123456789012/dfu/host/update?deviceUID=dev1&deviceUID=dev2&fleetUID=fleet1&fleetUID=fleet2&location=loc1&location=loc2&notecardFirmware=fw1&notecardFirmware=fw2&productUID=prod1&productUID=prod2&serialNumber=SN1&serialNumber=SN2&sku=sku1&sku=sku2&tags=tag1&tags=tag2",
-		},
+func TestDeployFirmware_DeprecatedClientCredentials(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t, "dev:1")
+	config := mustConfig(t, map[string]string{"token": "", "client_id": "id", "client_secret": "secret"})
+
+	if _, err := deployFirmware(context.Background(), fake.client(), config); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.calls()[0]; got != "POST /oauth2/token" {
+		t.Fatalf("first call = %s, want the token exchange", got)
+	}
+	for _, r := range fake.requests[1:] {
+		if r.Auth != "Bearer exchanged" {
+			t.Errorf("%s %s Authorization = %q, want the exchanged token", r.Method, r.Path, r.Auth)
+		}
+	}
+}
+
+func TestDeployFirmware_BadClientCredentials(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t, "dev:1")
+	config := mustConfig(t, map[string]string{"token": "", "client_id": "id", "client_secret": "wrong"})
+
+	_, err := deployFirmware(context.Background(), fake.client(), config)
+	if err == nil || !strings.Contains(err.Error(), "authentication failed") || !strings.Contains(err.Error(), "status 401") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(fake.requests) != 1 {
+		t.Errorf("calls = %v, want only the token exchange", fake.calls())
+	}
+}
+
+func TestDeployFirmware_NoMatchingDevices(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t)
+	config := mustConfig(t, map[string]string{"device_uid": "", "tag": "no-such-tag"})
+
+	_, err := deployFirmware(context.Background(), fake.client(), config)
+	if err == nil || !strings.Contains(err.Error(), "no devices in the project match") {
+		t.Fatalf("error = %v", err)
+	}
+	if got := fake.calls(); len(got) != 1 {
+		t.Errorf("calls = %v, want only the device list", got)
+	}
+}
+
+func TestDeployFirmware_AllDevices(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t, "dev:1", "dev:2")
+	config := mustConfig(t, map[string]string{"device_uid": "", "all_devices": "true"})
+
+	if _, err := deployFirmware(context.Background(), fake.client(), config); err != nil {
+		t.Fatal(err)
+	}
+	dfu := fake.requests[len(fake.requests)-1]
+	if len(dfu.Query) != 0 {
+		t.Errorf("DFU query = %v, want no filters", dfu.Query)
+	}
+}
+
+func TestDeployFirmware_MissingFile(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t, "dev:1")
+	config := mustConfig(t, map[string]string{"firmware_file": "missing.bin"})
+
+	_, err := deployFirmware(context.Background(), fake.client(), config)
+	if err == nil || !strings.Contains(err.Error(), "firmware file not found: firmware/missing.bin") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(fake.requests) != 0 {
+		t.Errorf("calls = %v, want none", fake.calls())
+	}
+}
+
+func TestDeployFirmware_DFUError(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fake := newFakeNotehub(t, "dev:1")
+	fake.failDFU = true
+	config := mustConfig(t, nil)
+
+	_, err := deployFirmware(context.Background(), fake.client(), config)
+	if err == nil || !strings.Contains(err.Error(), "status 400") || !strings.Contains(err.Error(), "update already in progress") {
+		t.Fatalf("error = %v", err)
+	}
+	if strings.HasSuffix(err.Error(), "\n") {
+		t.Errorf("error ends with a newline: %q", err.Error())
+	}
+}
+
+func fastRetries(t *testing.T) {
+	t.Helper()
+	minDelay, maxDelay := minRetryDelay, maxRetryDelay
+	minRetryDelay, maxRetryDelay = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { minRetryDelay, maxRetryDelay = minDelay, maxDelay })
+}
+
+func TestDeployFirmware_RetriesRateLimit(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fastRetries(t)
+	fake := newFakeNotehub(t, "dev:1")
+	config := mustConfig(t, nil)
+
+	// The device list is limited once and the upload twice
+	fake.rateLimited = 1
+	client := fake.client()
+	devices, err := client.MatchingDevices(context.Background(), config)
+	if err != nil || len(devices.Devices) != 1 {
+		t.Fatalf("MatchingDevices = %v, %v", devices, err)
+	}
+	client.SetToken("pat")
+	fake.rateLimited = 2
+	if _, err := client.UploadFirmware(context.Background(), testProject, "firmware/app.bin"); err != nil {
+		t.Fatal(err)
 	}
 
+	uploads := fake.requests[2:]
+	if len(uploads) != 3 {
+		t.Fatalf("upload attempts = %d, want 3", len(uploads))
+	}
+	for i, r := range uploads {
+		if r.Body != "firmware bytes" {
+			t.Errorf("upload attempt %d body = %q, want the full firmware", i+1, r.Body)
+		}
+		if r.Auth != "Bearer pat" {
+			t.Errorf("upload attempt %d Authorization = %q", i+1, r.Auth)
+		}
+	}
+}
+
+func TestDeployFirmware_GivesUpOnRateLimit(t *testing.T) {
+	inFirmwareWorkspace(t)
+	fastRetries(t)
+	fake := newFakeNotehub(t, "dev:1")
+	fake.rateLimited = 100
+	config := mustConfig(t, nil)
+
+	_, err := deployFirmware(context.Background(), fake.client(), config)
+	if err == nil || !strings.Contains(err.Error(), "status 429") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(fake.requests) != maxAttempts {
+		t.Errorf("attempts = %d, want %d", len(fake.requests), maxAttempts)
+	}
+}
+
+func TestRetryDelay(t *testing.T) {
+	tests := []struct {
+		header string
+		want   time.Duration
+	}{
+		{"3", 3 * time.Second},
+		{" 1 ", time.Second},
+		{"", 2 * time.Second},
+		{"0", 2 * time.Second},
+		{"soon", 2 * time.Second},
+		{"Wed, 21 Oct 2026 07:28:00 GMT", 2 * time.Second},
+		{"3600", 60 * time.Second},
+	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Build query parameters using the same logic as TriggerDFU
-			queryParams := url.Values{}
+		if got := retryDelay(tt.header); got != tt.want {
+			t.Errorf("retryDelay(%q) = %s, want %s", tt.header, got, tt.want)
+		}
+	}
+}
 
-			addCommaSeparatedParams(queryParams, "deviceUID", tt.config.DeviceUID)
-			addCommaSeparatedParams(queryParams, "tags", tt.config.Tag)
-			addCommaSeparatedParams(queryParams, "serialNumber", tt.config.SerialNumber)
-			addCommaSeparatedParams(queryParams, "fleetUID", tt.config.FleetUID)
-			addCommaSeparatedParams(queryParams, "productUID", tt.config.ProductUID)
-			addCommaSeparatedParams(queryParams, "notecardFirmware", tt.config.NotecardFirmware)
-			addCommaSeparatedParams(queryParams, "location", tt.config.Location)
-			addCommaSeparatedParams(queryParams, "sku", tt.config.SKU)
-
-			// Build the complete URL
-			baseURL := "https://api.notefile.net/v1"
-			dfuURL := fmt.Sprintf("%s/projects/%s/dfu/host/update", baseURL, tt.config.ProjectUID)
-			if len(queryParams) > 0 {
-				dfuURL += "?" + queryParams.Encode()
-			}
-
-			// Verify the complete URL matches expected
-			if dfuURL != tt.expectedURL {
-				t.Errorf("URL mismatch:\nExpected: %s\nActual:   %s", tt.expectedURL, dfuURL)
-			}
-
-			// Also log the URL for visual verification
-			t.Logf("Generated URL: %s", dfuURL)
-		})
+func TestNewNotehubClient(t *testing.T) {
+	c := NewNotehubClient()
+	if c.baseURL != "https://api.notefile.net/v1" {
+		t.Errorf("baseURL = %q", c.baseURL)
+	}
+	if c.tokenURL != "https://notehub.io/oauth2/token" {
+		t.Errorf("tokenURL = %q", c.tokenURL)
+	}
+	if c.accessToken != "" {
+		t.Error("new client should have no token")
 	}
 }

@@ -12,7 +12,7 @@ on:
           - swan
           - cygnet
       device_uid:
-        description: 'Target Device UID (optional - leave empty for staging)'
+        description: 'Target Device UID (set this or tag)'
         required: false
         type: string
       project_uid:
@@ -21,7 +21,7 @@ on:
         default: 'app:662bd350-d8b5-406e-b318-6c448ad782e7'
         type: string
       tag:
-        description: 'Target devices with tag (optional)'
+        description: 'Target devices with tag (set this or device UID)'
         required: false
         type: string
 
@@ -53,6 +53,7 @@ jobs:
         with:
           project_uid: ${{ inputs.project_uid || 'app:662bd350-d8b5-406e-b318-6c448ad782e7' }}
           firmware_file: ${{ needs.build-firmware.outputs.firmware_filename }}
+          token: ${{ secrets.NOTEHUB_TOKEN }}
           client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
           client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
           device_uid: ${{ inputs.device_uid || '' }}

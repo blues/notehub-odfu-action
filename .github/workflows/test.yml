@@ -77,3 +77,29 @@ jobs:
 
     - name: Build
       run: go build -v ./src/main.go
+
+  action:
+    name: Action Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Run the action without credentials
+      id: deploy
+      continue-on-error: true
+      uses: ./
+      with:
+        project_uid: app:00000000-0000-0000-0000-000000000000
+        firmware_file: firmware.bin
+        device_uid: dev:000000000000000
+
+    - name: Check that the action failed and reported it
+      env:
+        OUTCOME: ${{ steps.deploy.outcome }}
+        STATUS: ${{ steps.deploy.outputs.deployment_status }}
+      run: |
+        test "$OUTCOME" = failure
+        test "$STATUS" = failure
