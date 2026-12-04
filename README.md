@@ -37,7 +37,7 @@ See [Personal Access Tokens](https://dev.blues.io/api-reference/notehub-api/#per
 3. Create a repository secret named `NOTEHUB_TOKEN` holding the token
 
 > [!NOTE]
-> The `client_id` and `client_secret` inputs still work but are deprecated. Notehub personal access tokens replace OAuth client credentials, and the action uses `token` whenever it is set.
+> Earlier versions authenticated with `client_id` and `client_secret`. Those inputs are no longer supported: Notehub personal access tokens replace OAuth client credentials.
 
 ## Usage
 
@@ -127,8 +127,6 @@ jobs:
 | `project_uid`   | Notehub Project UID                         | `app:12345678-1234-1234-1234-123456789abc` |
 | `firmware_file` | Firmware file path, relative to `firmware/` | `firmware.bin`                             |
 | `token`         | Notehub personal access token               | `${{ secrets.NOTEHUB_TOKEN }}`             |
-
-`client_id` and `client_secret` are deprecated alternatives to `token`, used only when `token` is not set.
 
 ### Device Targeting
 

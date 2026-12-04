@@ -13,13 +13,7 @@ inputs:
     required: true
   token:
     description: 'Notehub personal access token'
-    required: false
-  client_id:
-    description: 'Deprecated: Notehub OAuth2 Client ID, used only when token is not set'
-    required: false
-  client_secret:
-    description: 'Deprecated: Notehub OAuth2 Client Secret, used only when token is not set'
-    required: false
+    required: true
   device_uid:
     description: 'Filter: device UIDs to update'
     required: false

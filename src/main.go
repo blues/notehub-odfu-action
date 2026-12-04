@@ -21,7 +21,6 @@ import (
 
 const (
 	defaultBaseURL  = "https://api.notefile.net/v1"
-	defaultTokenURL = "https://notehub.io/oauth2/token"
 	firmwareDir     = "./firmware"
 	previewPageSize = 100
 	maxAttempts     = 5
@@ -40,14 +39,7 @@ func main() {
 	if err != nil {
 		fail(action, "Invalid inputs: %v", err)
 	}
-	for _, secret := range []string{config.Token, config.ClientSecret} {
-		if secret != "" {
-			action.AddMask(secret)
-		}
-	}
-	if config.Token == "" {
-		action.Warningf("client_id and client_secret are deprecated: create a Notehub personal access token and pass it as the token input instead")
-	}
+	action.AddMask(config.Token)
 
 	log.Printf("Starting firmware deployment to Notehub...")
 	log.Printf("Project UID: %s", config.ProjectUID)
@@ -73,8 +65,6 @@ type DeploymentConfig struct {
 	ProjectUID       string
 	FirmwareFile     string
 	Token            string
-	ClientID         string
-	ClientSecret     string
 	DeviceUID        string
 	Tag              string
 	SerialNumber     string
@@ -92,8 +82,6 @@ func configFromInputs(getInput func(string) string) (*DeploymentConfig, error) {
 		ProjectUID:       getInput("project_uid"),
 		FirmwareFile:     getInput("firmware_file"),
 		Token:            getInput("token"),
-		ClientID:         getInput("client_id"),
-		ClientSecret:     getInput("client_secret"),
 		DeviceUID:        getInput("device_uid"),
 		Tag:              getInput("tag"),
 		SerialNumber:     getInput("serial_number"),
@@ -126,8 +114,8 @@ func (c *DeploymentConfig) Validate() error {
 	if c.FirmwareFile == "" {
 		return errors.New("firmware_file is required")
 	}
-	if c.Token == "" && (c.ClientID == "" || c.ClientSecret == "") {
-		return errors.New("token is required (or the deprecated client_id and client_secret)")
+	if c.Token == "" {
+		return errors.New("token is required: pass a Notehub personal access token (client_id and client_secret are no longer supported)")
 	}
 	if strings.Contains(c.FleetUID, ",") {
 		return errors.New("fleet_uid accepts a single fleet")
@@ -166,14 +154,6 @@ type NotehubClient struct {
 	httpClient  *http.Client
 	accessToken string
 	baseURL     string
-	tokenURL    string
-}
-
-// OAuth2TokenResponse represents the response from OAuth2 token endpoint
-type OAuth2TokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int    `json:"expires_in"`
 }
 
 // FirmwareUploadResponse represents the response from firmware upload
@@ -200,47 +180,13 @@ func NewNotehubClient() *NotehubClient {
 		httpClient: &http.Client{
 			Timeout: 2 * time.Minute,
 		},
-		baseURL:  defaultBaseURL,
-		tokenURL: defaultTokenURL,
+		baseURL: defaultBaseURL,
 	}
 }
 
 // SetToken uses a personal access token for every request
 func (c *NotehubClient) SetToken(token string) {
 	c.accessToken = token
-}
-
-// Authenticate exchanges deprecated OAuth2 client credentials for an access token
-func (c *NotehubClient) Authenticate(ctx context.Context, clientID, clientSecret string) error {
-	log.Printf("Obtaining OAuth2 bearer token from Notehub...")
-
-	data := url.Values{}
-	data.Set("grant_type", "client_credentials")
-	data.Set("client_id", clientID)
-	data.Set("client_secret", clientSecret)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("failed to create OAuth2 request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	body, err := c.do(req)
-	if err != nil {
-		return fmt.Errorf("OAuth2 request failed: %w", err)
-	}
-
-	var tokenResp OAuth2TokenResponse
-	if err := json.Unmarshal(body, &tokenResp); err != nil {
-		return fmt.Errorf("failed to parse OAuth2 response: %w", err)
-	}
-	if tokenResp.AccessToken == "" {
-		return fmt.Errorf("OAuth2 response missing access token")
-	}
-
-	c.accessToken = tokenResp.AccessToken
-	log.Printf("✅ OAuth2 token obtained successfully")
-	return nil
 }
 
 // UploadFirmware uploads a firmware binary file to Notehub
@@ -337,12 +283,10 @@ func (c *NotehubClient) TriggerDFU(ctx context.Context, config *DeploymentConfig
 	return nil
 }
 
-// do sends the request with the access token, if any, and returns the body of a 2xx response.
+// do sends the request with the access token and returns the body of a 2xx response.
 // It retries rate-limited requests after the delay Notehub asks for.
 func (c *NotehubClient) do(req *http.Request) ([]byte, error) {
-	if c.accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.accessToken)
-	}
+	req.Header.Set("Authorization", "Bearer "+c.accessToken)
 
 	for attempt := 1; ; attempt++ {
 		status, retryAfter, body, err := c.send(req)
@@ -403,11 +347,7 @@ func deployFirmware(ctx context.Context, client *NotehubClient, config *Deployme
 		return "", fmt.Errorf("firmware file not found: %s", firmwareFile)
 	}
 
-	if config.Token != "" {
-		client.SetToken(config.Token)
-	} else if err := client.Authenticate(ctx, config.ClientID, config.ClientSecret); err != nil {
-		return "", fmt.Errorf("authentication failed: %w", err)
-	}
+	client.SetToken(config.Token)
 
 	devices, err := client.MatchingDevices(ctx, config)
 	if err != nil {

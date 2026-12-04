@@ -87,14 +87,14 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v7
 
-    - name: Run the action without credentials
+    - name: Run the action with no device filter
       id: deploy
       continue-on-error: true
       uses: ./
       with:
         project_uid: app:00000000-0000-0000-0000-000000000000
         firmware_file: firmware.bin
-        device_uid: dev:000000000000000
+        token: not-a-token
 
     - name: Check that the action failed and reported it
       env:

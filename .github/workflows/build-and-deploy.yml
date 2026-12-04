@@ -54,7 +54,5 @@ jobs:
           project_uid: ${{ inputs.project_uid || 'app:662bd350-d8b5-406e-b318-6c448ad782e7' }}
           firmware_file: ${{ needs.build-firmware.outputs.firmware_filename }}
           token: ${{ secrets.NOTEHUB_TOKEN }}
-          client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
-          client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
           device_uid: ${{ inputs.device_uid || '' }}
           tag: ${{ inputs.tag || '' }}

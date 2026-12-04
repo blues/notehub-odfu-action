@@ -39,9 +39,8 @@ func TestConfigFromInputs(t *testing.T) {
 		{name: "token and device", change: nil},
 		{name: "missing project", change: map[string]string{"project_uid": ""}, wantErr: "project_uid is required"},
 		{name: "missing firmware", change: map[string]string{"firmware_file": ""}, wantErr: "firmware_file is required"},
-		{name: "no credentials", change: map[string]string{"token": ""}, wantErr: "token is required"},
-		{name: "client id without secret", change: map[string]string{"token": "", "client_id": "id"}, wantErr: "token is required"},
-		{name: "deprecated client credentials", change: map[string]string{"token": "", "client_id": "id", "client_secret": "secret"}},
+		{name: "no token", change: map[string]string{"token": ""}, wantErr: "token is required"},
+		{name: "client credentials only", change: map[string]string{"token": "", "client_id": "id", "client_secret": "secret"}, wantErr: "no longer supported"},
 		{name: "several fleets", change: map[string]string{"fleet_uid": "fleet:a,fleet:b"}, wantErr: "single fleet"},
 		{name: "no filters", change: map[string]string{"device_uid": ""}, wantErr: "no device filters set"},
 		{name: "blank filter", change: map[string]string{"device_uid": " , "}, wantErr: "no device filters set"},
@@ -181,13 +180,6 @@ func newFakeNotehub(t *testing.T, devices ...string) *fakeNotehub {
 		}
 
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/oauth2/token":
-			form, _ := url.ParseQuery(string(body))
-			if form.Get("grant_type") != "client_credentials" || form.Get("client_id") != "id" || form.Get("client_secret") != "secret" {
-				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
-				return
-			}
-			json.NewEncoder(w).Encode(map[string]any{"access_token": "exchanged", "expires_in": 1800})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects/"+testProject+"/devices":
 			list := []map[string]string{}
 			for _, d := range f.devices {
@@ -214,7 +206,6 @@ func newFakeNotehub(t *testing.T, devices ...string) *fakeNotehub {
 func (f *fakeNotehub) client() *NotehubClient {
 	c := NewNotehubClient()
 	c.baseURL = f.server.URL + "/v1"
-	c.tokenURL = f.server.URL + "/oauth2/token"
 	return c
 }
 
@@ -301,38 +292,6 @@ func TestDeployFirmware_Token(t *testing.T) {
 	}
 	if dfu.Body != `{"filename":"app$20261204120000.bin"}` {
 		t.Errorf("DFU body = %s", dfu.Body)
-	}
-}
-
-func TestDeployFirmware_DeprecatedClientCredentials(t *testing.T) {
-	inFirmwareWorkspace(t)
-	fake := newFakeNotehub(t, "dev:1")
-	config := mustConfig(t, map[string]string{"token": "", "client_id": "id", "client_secret": "secret"})
-
-	if _, err := deployFirmware(context.Background(), fake.client(), config); err != nil {
-		t.Fatal(err)
-	}
-	if got := fake.calls()[0]; got != "POST /oauth2/token" {
-		t.Fatalf("first call = %s, want the token exchange", got)
-	}
-	for _, r := range fake.requests[1:] {
-		if r.Auth != "Bearer exchanged" {
-			t.Errorf("%s %s Authorization = %q, want the exchanged token", r.Method, r.Path, r.Auth)
-		}
-	}
-}
-
-func TestDeployFirmware_BadClientCredentials(t *testing.T) {
-	inFirmwareWorkspace(t)
-	fake := newFakeNotehub(t, "dev:1")
-	config := mustConfig(t, map[string]string{"token": "", "client_id": "id", "client_secret": "wrong"})
-
-	_, err := deployFirmware(context.Background(), fake.client(), config)
-	if err == nil || !strings.Contains(err.Error(), "authentication failed") || !strings.Contains(err.Error(), "status 401") {
-		t.Fatalf("error = %v", err)
-	}
-	if len(fake.requests) != 1 {
-		t.Errorf("calls = %v, want only the token exchange", fake.calls())
 	}
 }
 
@@ -473,9 +432,6 @@ func TestNewNotehubClient(t *testing.T) {
 	c := NewNotehubClient()
 	if c.baseURL != "https://api.notefile.net/v1" {
 		t.Errorf("baseURL = %q", c.baseURL)
-	}
-	if c.tokenURL != "https://notehub.io/oauth2/token" {
-		t.Errorf("tokenURL = %q", c.tokenURL)
 	}
 	if c.accessToken != "" {
 		t.Error("new client should have no token")
