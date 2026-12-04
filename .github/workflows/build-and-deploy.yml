@@ -12,16 +12,16 @@ on:
           - swan
           - cygnet
       device_uid:
-        description: 'Target Device UID (optional - leave empty for staging)'
+        description: 'Target Device UID (set this or tag)'
         required: false
         type: string
       project_uid:
         description: 'Notehub Project UID'
         required: true
-        default: 'app:662bd350-d8b5-406e-b318-6c448ad782e7'
+        default: 'app:b077edd5-fcd9-47d5-ac60-30421a2bcc00'
         type: string
       tag:
-        description: 'Target devices with tag (optional)'
+        description: 'Target devices with tag (set this or device UID)'
         required: false
         type: string
 
@@ -51,9 +51,8 @@ jobs:
       - name: Deploy to Notehub
         uses: ./
         with:
-          project_uid: ${{ inputs.project_uid || 'app:662bd350-d8b5-406e-b318-6c448ad782e7' }}
+          project_uid: ${{ inputs.project_uid || 'app:b077edd5-fcd9-47d5-ac60-30421a2bcc00' }}
           firmware_file: ${{ needs.build-firmware.outputs.firmware_filename }}
-          client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
-          client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
+          token: ${{ secrets.NOTEHUB_TOKEN }}
           device_uid: ${{ inputs.device_uid || '' }}
           tag: ${{ inputs.tag || '' }}

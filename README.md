@@ -1,15 +1,23 @@
 # Notehub Outboard Firmware Deployment GitHub Action
 
-A Go-based GitHub Action for deploying [outboard firmware](https://dev.blues.io/notehub/host-firmware-updates/notecard-outboard-firmware-update/#notecard-outboard-firmware-update) updates to devices via the Notehub API. This action handles OAuth2 authentication, firmware upload, and outboard device firmware update (ODFU) triggering.
+A Go-based GitHub Action for deploying
+[outboard firmware](https://dev.blues.io/notehub/host-firmware-updates/notecard-outboard-firmware-update/#notecard-outboard-firmware-update)
+updates to devices via the Notehub API. This action uploads the firmware to your
+Notehub project and triggers an outboard device firmware update (ODFU) on the
+devices you select.
 
-> [!WARNING]
-> This action is experimental and support is not guaranteed at this time. This is subject to change.
+> [!WARNING] This GitHub action is currently in beta.
 
 ## Features
 
-- **OAuth2 Authentication**: Secure authentication with Notehub API on a per-project basis
-- **Binary Firmware Upload**: Direct upload of outboard firmware binaries to Notehub
-- **Device Targeting**: Multiple targeting options (device UID, tags, serial numbers, fleets, etc.)
+- **Personal Access Token Authentication**: Authenticates with a Notehub
+  personal access token
+- **Binary Firmware Upload**: Direct upload of outboard firmware binaries to
+  Notehub
+- **Device Targeting**: Multiple targeting options (device UID, tags, serial
+  numbers, fleets, etc.)
+- **Safe Targeting**: Fails instead of updating every device when no filter is
+  set, and when no device matches the filters
 - **Docker-based**: Lightweight, containerized execution
 
 ## Supported Host MCUs
@@ -20,26 +28,27 @@ A Go-based GitHub Action for deploying [outboard firmware](https://dev.blues.io/
 
 ## Setup
 
-### 1. Create Notehub Project
+### 1. Create a Notehub Personal Access Token
 
 1. Log into your [Notehub](https://notehub.io) account
-2. Create and/or navigate to your target project's settings
-3. Create a new `Programmatic API access` Client ID and Client Secret
-4. Copy the generated `Client ID` and `Client Secret` to your clipboard
+2. From the user menu in the top-right corner, select **API Access**
+3. Click **Create New Token**, limit it to your target project, and choose an
+   expiration date
+4. Copy the token
 
-### 2. Configure GitHub Secrets
+See
+[Personal Access Tokens](https://dev.blues.io/api-reference/notehub-api/#personal-access-tokens)
+for details.
+
+### 2. Configure a GitHub Secret
 
 1. Go to your GitHub repository
 2. Navigate to **Settings** → **Secrets and variables** → **Actions**
-3. Create two repository secrets:
+3. Create a repository secret named `NOTEHUB_TOKEN` holding the token
 
-   **First Secret:**
-   - Name: `NOTEHUB_CLIENT_ID`
-   - Value: Your Notehub Programmatic API access Client ID
-
-   **Second Secret:**
-   - Name: `NOTEHUB_CLIENT_SECRET`
-   - Value: Your Notehub Programmatic API access Client Secret
+> [!NOTE] Earlier versions authenticated with `client_id` and `client_secret`.
+> Those inputs are no longer supported: Notehub personal access tokens replace
+> OAuth client credentials.
 
 ## Usage
 
@@ -53,13 +62,7 @@ name: Deploy Firmware to Notehub
 on:
   push:
     tags:
-      - 'v*'  # Trigger on version tags
-  workflow_dispatch:
-    inputs:
-      device_uid:
-        description: 'Target Device UID (optional)'
-        required: false
-        type: string
+      - 'v*' # Trigger on version tags
 
 jobs:
   deploy:
@@ -75,13 +78,12 @@ jobs:
           cp build/firmware.bin firmware/firmware.bin
 
       - name: Deploy to Notehub
-        uses: blues/notehub-odfu-action@v0.0.2
+        uses: blues/notehub-odfu-action@v0.1.0
         with:
           project_uid: 'app:12345678-1234-1234-1234-123456789abc'
           firmware_file: 'firmware.bin'
-          device_uid: ${{ inputs.device_uid }}
-          client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
-          client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
+          token: ${{ secrets.NOTEHUB_TOKEN }}
+          tag: 'beta'
 ```
 
 ### Advanced Example with Device Targeting
@@ -103,63 +105,74 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "app-$TAG.bin" --dir firmware
+        run:
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern
+          "app-$TAG.bin" --dir firmware
 
       - name: Deploy to production devices
-        uses: blues/notehub-odfu-action@v0.0.2
+        id: deploy
+        uses: blues/notehub-odfu-action@v0.1.0
         with:
-          # Required parameters
           project_uid: ${{ vars.NOTEHUB_PROJECT_UID }}
           firmware_file: app-${{ github.event.release.tag_name }}.bin
-          client_id: ${{ secrets.NOTEHUB_CLIENT_ID }}
-          client_secret: ${{ secrets.NOTEHUB_CLIENT_SECRET }}
+          token: ${{ secrets.NOTEHUB_TOKEN }}
 
-          # Target production devices by tag
-          tag: 'production'
+          # Devices must match every filter
           fleet_uid: ${{ vars.PRODUCTION_FLEET_UID }}
-
-          # Optional parameters
-          notecard_firmware: '8.1.4'
-          location: 'London'
+          tag: 'production'
           sku: 'NOTE-WBNAW'
+
+      - name: Report the stored firmware
+        env:
+          FIRMWARE: ${{ steps.deploy.outputs.firmware_filename }}
+        run: echo "Notehub stored the firmware as $FIRMWARE"
 ```
 
 ## Action Inputs
 
-> [!IMPORTANT]
-> The action reads firmware from the `firmware/` directory of the workspace, so `firmware_file: 'app.bin'` uploads `firmware/app.bin`. Build or download your binary into `firmware/` first.
+> [!IMPORTANT] The action reads firmware from the `firmware/` directory of the
+> workspace, so `firmware_file: 'app.bin'` uploads `firmware/app.bin`. Build or
+> download your binary into `firmware/` first.
 
 ### Required Inputs
 
-| Input           | Description                                   | Example                                    |
-| --------------- | --------------------------------------------- | ------------------------------------------ |
-| `project_uid`   | Notehub Project UID                           | `app:12345678-1234-1234-1234-123456789abc` |
-| `firmware_file` | Firmware file path, relative to `firmware/`   | `firmware.bin`                             |
-| `client_id`     | Notehub OAuth2 Client ID                      | `${{ secrets.NOTEHUB_CLIENT_ID }}`         |
-| `client_secret` | Notehub OAuth2 Client Secret                  | `${{ secrets.NOTEHUB_CLIENT_SECRET }}`     |
+| Input           | Description                                 | Example                                    |
+| --------------- | ------------------------------------------- | ------------------------------------------ |
+| `project_uid`   | Notehub Project UID                         | `app:12345678-1234-1234-1234-123456789abc` |
+| `firmware_file` | Firmware file path, relative to `firmware/` | `firmware.bin`                             |
+| `token`         | Notehub personal access token               | `${{ secrets.NOTEHUB_TOKEN }}`             |
 
-### Optional Device Targeting
+### Device Targeting
 
-All of the following inputs are optional and can be used together. Multiple values can be provided by separating them with a comma, e.g. `tag1,tag2,tag3`.
+Set at least one filter. A device is updated only if it matches every filter you
+set. Within one filter, separate several values with commas, e.g. `tag1,tag2`,
+to match devices that have any of them.
 
-| Input               | Description                      | Example                      |
-| ------------------- | -------------------------------- | ---------------------------- |
-| `device_uid`        | Target specific device by UID    | `dev:12345678`               |
-| `tag`               | Target devices with specific tag | `production`                 |
-| `serial_number`     | Target device by serial number   | `SN123456`                   |
-| `fleet_uid`         | Target devices in specific fleet | `fleet:abcdef`               |
-| `product_uid`       | Specify product UID              | `com.company.product:sensor` |
-| `notecard_firmware` | Notecard firmware version        | `8.1.4`                      |
-| `location`          | Device location                  | `London`                     |
-| `sku`               | Notecard SKU                     | `NOTE-WBNAW`          |
+| Input               | Matches devices                                    | Example                      |
+| ------------------- | -------------------------------------------------- | ---------------------------- |
+| `device_uid`        | With this device UID                               | `dev:12345678`               |
+| `tag`               | With this tag                                      | `production`                 |
+| `serial_number`     | Whose serial number contains this text             | `SN123456`                   |
+| `fleet_uid`         | In this fleet (one fleet only)                     | `fleet:abcdef`               |
+| `product_uid`       | Whose Product UID contains this text               | `com.company.product:sensor` |
+| `notecard_firmware` | Whose Notecard firmware version contains this text | `8.1.4`                      |
+| `location`          | Whose location contains this text                  | `London`                     |
+| `sku`               | Whose Notecard SKU contains this text              | `NOTE-WBNAW`                 |
+
+Before uploading, the action lists the devices that match and fails if there are
+none. To update every device in the project, set `all_devices: true` and no
+filters.
 
 ## Action Outputs
 
-| Output              | Description                        |
-| ------------------- | ---------------------------------- |
-| `deployment_status` | Status of the firmware deployment  |
-| `firmware_filename` | Name of the uploaded firmware file |
+| Output              | Description                                |
+| ------------------- | ------------------------------------------ |
+| `deployment_status` | `success` or `failure`                     |
+| `firmware_filename` | Filename Notehub stored the firmware under |
 
 ## Example Workflow
 
-The [build-and-deploy.yml](.github/workflows/build-and-deploy.yml) workflow is a example of how to use this action with the Swan and Cygnet firmware. It builds the firmware using the Arduino CLI, uploads it to Notehub, and triggers an ODFU on the specified devices.
+The [build-and-deploy.yml](.github/workflows/build-and-deploy.yml) workflow is
+an example of how to use this action with the Swan and Cygnet firmware. It
+builds the firmware using the Arduino CLI, uploads it to Notehub, and triggers
+an ODFU on the specified devices.
