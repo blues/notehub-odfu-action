@@ -11,42 +11,43 @@ inputs:
   firmware_file:
     description: 'Firmware file path, relative to the firmware/ directory in the workspace'
     required: true
-  client_id:
-    description: 'Notehub OAuth2 Client ID'
-    required: true
-  client_secret:
-    description: 'Notehub OAuth2 Client Secret'
+  token:
+    description: 'Notehub personal access token'
     required: true
   device_uid:
-    description: 'Device UID (optional - use if targeting specific device)'
+    description: 'Filter: device UIDs to update'
     required: false
   tag:
-    description: 'Device tag (optional - use if targeting by tag)'
+    description: 'Filter: update devices with this tag'
     required: false
   serial_number:
-    description: 'Device serial number (optional)'
+    description: 'Filter: update devices whose serial number contains this text'
     required: false
   fleet_uid:
-    description: 'Fleet UID (optional)'
+    description: 'Filter: update devices in this fleet (one fleet)'
     required: false
   product_uid:
-    description: 'Product UID (optional)'
+    description: 'Filter: update devices whose Product UID contains this text'
     required: false
   notecard_firmware:
-    description: 'Notecard firmware version (optional)'
+    description: 'Filter: update devices whose Notecard firmware version contains this text'
     required: false
   location:
-    description: 'Device location (optional)'
+    description: 'Filter: update devices whose location contains this text'
     required: false
   sku:
-    description: 'Notecard SKU (optional)'
+    description: 'Filter: update devices whose Notecard SKU contains this text'
     required: false
+  all_devices:
+    description: 'Set to true to update every device in the project when no filter is set'
+    required: false
+    default: 'false'
 
 outputs:
   deployment_status:
-    description: 'Status of the firmware deployment'
+    description: 'success or failure'
   firmware_filename:
-    description: 'Name of the uploaded firmware file'
+    description: 'Filename Notehub stored the firmware under'
 
 runs:
   using: 'docker'
